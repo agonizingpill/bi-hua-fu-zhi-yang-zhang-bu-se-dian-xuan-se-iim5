@@ -6,6 +6,13 @@ from domain.proof_regions_model import proof_regions
 from domain.dry_swatches_model import dry_swatches
 from domain.shade_studies_model import shade_studies
 from domain.patch_slots_model import patch_slots
+from domain.blind_trials_model import blind_trials
+
+
+def _active_blind_trial(conn, site_key):
+    return conn.execute(select(blind_trials).where(
+        blind_trials.c.site_key == site_key,
+        blind_trials.c.state != '已揭盲')).mappings().first()
 
 
 def reserve_patch(conn, user, data):
@@ -15,8 +22,16 @@ def reserve_patch(conn, user, data):
     demand_point(panel, data.x_mm, data.y_mm)
     need(panel['revision'] == study['revision'], '边界已改版，旧签认不可领位')
     need((data.x_mm, data.y_mm) == (study['x_mm'], study['y_mm']), '预约坐标与签认点不一致')
+    site_key = f"{study['panel']}:{data.x_mm}:{data.y_mm}"
+    blind = _active_blind_trial(conn, site_key)
+    need(blind is None, '该点存在进行中的盲试单，普通领位暂不生效')
+    trial = conn.execute(select(blind_trials).where(
+        blind_trials.c.site_key == site_key,
+        blind_trials.c.state == '已揭盲')).mappings().first()
+    need(trial is None or trial['winner_study'] == data.study,
+         '该点已开盲试，领位须凭盲试胜方签认')
     return insert(conn, patch_slots, **data.model_dump(), panel=study['panel'],
-        site_key=f"{study['panel']}:{data.x_mm}:{data.y_mm}", state='已领取',
+        site_key=site_key, state='已领取',
         delta_seen=None, receipt=None)
 
 

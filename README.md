@@ -10,6 +10,18 @@
 - 干样点测色样 `dry_swatches`，字段为 `family`（色样册）、`fraction`（调色比例）、`ground_l`（底样 Lab 亮度）、`delta_e`（干样与复制参考 ΔE76）、`sample_ref`（点测凭证）、`dry_hours`（静置小时）、`witnessed`（已验真）。模型约束位于 `backend/domain/dry_swatches_model.py`，规则位于 `dry_swatches_service.py`。
 - 色差区间签认 `shade_studies`，字段为 `panel`（样张）、`revision`（连续边界版次）、`x_mm`（补色点 X）、`y_mm`（补色点 Y）、`ground_l`（样张底色亮度）、`fraction`（建议调色比例）、`mean_de`（预测 ΔE76）、`lower_de`（95% 区间下端）、`upper_de`（95% 区间上端）、`test_mae`（留出格 MAE）、`token`（拟合凭证）。模型约束位于 `backend/domain/shade_studies_model.py`，规则位于 `shade_studies_service.py`。
 - 试色位及试色回执 `patch_slots`，字段为 `panel`（样张）、`study`（签认簿）、`x_mm`（坐标 X）、`y_mm`（坐标 Y）、`site_key`（样张坐标索引）、`reader`（试色位责任人）、`delta_seen`（点测 ΔE76）、`receipt`（回执编号）、`state`（试色状态）。模型约束位于 `backend/domain/patch_slots_model.py`，规则位于 `patch_slots_service.py`。
+- 盲试单 `blind_trials` 与编号试片 `blind_chips`。盲试单字段为 `token`（拟合凭证）、`panel`（样张）、`revision`（边界版次）、`x_mm`/`y_mm`（盲试点）、`site_key`（样张坐标索引）、`ground_l`（底色亮度）、`test_mae`（留出格 MAE）、`colorist`（配色师）、`state`（待读数/待揭盲/已揭盲）、`winner_chip`（胜方试片）、`winner_study`（胜方签认簿）。编号试片字段为 `chip_no`（甲/乙编号）、`rank_order`（开单排序）、`fraction`（调色比例）、`pred_mean`/`pred_lower`/`pred_upper`（预测色差与区间）、`observed_de`（实测 ΔE76）、`receipt`（点测回执）。模型约束位于 `backend/domain/blind_trials_model.py` 与 `blind_chips_model.py`，规则位于 `blind_trials_service.py`。
+
+### 盲试规则
+
+预测色差接近时，在领位前开盲试：
+
+1. 开单取该次拟合候选中**预测色差上限（`upper`）最低的两档**，由系统随机编为甲、乙两块编号试片交配色师；编号与配比、预测的对应关系入库但不向前端揭示。
+2. 两块读数封存前，点测员在台账上只能看到试片编号、回执与实测值，查不到试片对应的配比和预测（接口对未揭盲试片返回 `null`）。
+3. 同一试片重复提交读数时，先封存的算数，重试返回冲突且不重复登记；两块读数封存齐全后盲试单转「待揭盲」。
+4. 揭盲取**实测色差较低**的一档，同分按 `rank_order`（开单排序）决胜，并据此生成胜方签认簿。
+5. 盲试与普通领位争抢同一点（相同 `site_key`）时**先登记的生效**：进行中的盲试单会挡住普通领位，已登记的试色位也会挡住新盲试。
+6. 已开盲试的点，普通领位必须凭该单的胜方签认（`winner_study`）才能领取。
 
 团队为模拟的5 人复制室，负责干样补色和样张点位确认。
 
@@ -26,6 +38,7 @@
 5. 11:05 使用已签认的 (32,21) 领取试色位，重复请求被阻止。
 6. 13:10 点测 ΔE76 为 3.9，试色转到待复样。复测 1.52 后完成签收 PROOF-QA11。
 7. 14:00 记录边界第 2 版，先前拟合任务的边界版本不再可用于新签认。
+8. 15:20 另一点两档配比预测上限接近，开盲试单 BLIND-W8：甲、乙编号试片交配色师；点测员封存两块读数时看不到配比与预测。揭盲后实测较低的乙片胜出，凭胜方签认簿领取该点试色位。
 
 ## 启动
 
@@ -55,6 +68,7 @@ Compose 运行 Nginx、Python FastAPI、独立 Redis 消费进程、SQL 数据�
 | 干样点测色样 | `/dry_swatches` /dry_swatches/record-swatch，/dry_swatches/witness-swatch | `frontend/src/pages/dry_swatches.js` |
 | 色差区间签认 | `/shade_studies` /shade_studies/fit-at-point，/shade_studies/confirm-color | `frontend/src/pages/shade_studies.js` |
 | 试色位及试色回执 | `/patch_slots` /patch_slots/reserve-patch，/patch_slots/consume-patch | `frontend/src/pages/patch_slots.js` |
+| 盲试单与编号试片 | `/blind_trials` /blind_trials/open-trial，/blind_trials/seal-reading，/blind_trials/unblind | `frontend/src/pages/blind_trials.js` |
 
 SQL 实体与约束在 `backend/domain` 下维护。前端使用原生 ES modules。核心算子为 GaussianProcessRegressor。两输入为色料比例与归一后的底色 L*，Matérn 3/2 核和白噪声核，固定参数和种子 1089。每五个干样按比例等顺序留一，报告验证 MAE，再用全样本搜索 41 格并以均值+0.8σ排序。区间为模型正态预测区间，负下界截到 0。
 
